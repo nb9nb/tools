@@ -1,0 +1,533 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Free LLM API 自动更新看板</title>
+<style>
+  :root {
+    --bg: #0f1115; --surface: #181b22; --border: #2a2f3a;
+    --text: #e6e9ef; --muted: #9aa3b2; --accent: #6ea8fe;
+    --green: #3fb950; --amber: #d29922; --red: #f85149;
+    --radius: 10px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg); color: var(--text); line-height: 1.5;
+  }
+  .wrap { max-width: 1280px; margin: 0 auto; padding: 24px 20px 60px; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 8px; }
+  header h1 { font-size: 1.5rem; margin: 0; }
+  .meta { color: var(--muted); font-size: 0.85rem; }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; align-items: center; }
+  button, select, input[type="search"] {
+    background: var(--surface); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 8px 12px; font-size: 0.9rem;
+  }
+  button { cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); color: #0b0d12; border-color: var(--accent); font-weight: 600; }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  input[type="search"] { flex: 1; min-width: 200px; }
+  .status-bar {
+    display: flex; flex-wrap: wrap; gap: 12px; padding: 10px 14px;
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--radius); font-size: 0.85rem; margin-bottom: 16px;
+  }
+  .status-bar span { color: var(--muted); }
+  .status-bar .ok { color: var(--green); }
+  .status-bar .warn { color: var(--amber); }
+  .status-bar .err { color: var(--red); }
+  table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; }
+  tr:hover td { background: #1c1f27; }
+  .badge {
+    display: inline-block; padding: 2px 8px; border-radius: 999px;
+    font-size: 0.75rem; font-weight: 600; white-space: nowrap;
+  }
+  .badge.green { background: rgba(63,185,80,0.15); color: var(--green); }
+  .badge.amber { background: rgba(210,153,34,0.15); color: var(--amber); }
+  .badge.red { background: rgba(248,81,73,0.15); color: var(--red); }
+  .badge.muted { background: #232833; color: var(--muted); }
+  .model-list { display: flex; flex-wrap: wrap; gap: 4px; max-width: 340px; }
+  .model-chip {
+    background: #232833; border-radius: 6px; padding: 1px 6px;
+    font-size: 0.75rem; font-family: ui-monospace, monospace; color: #c9d1d9;
+    max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .source-tag { font-size: 0.72rem; color: var(--muted); }
+  .empty { text-align: center; padding: 40px 20px; color: var(--muted); }
+  .error-box {
+    background: rgba(248,81,73,0.1); border: 1px solid rgba(248,81,73,0.3);
+    border-radius: var(--radius); padding: 10px 14px; margin-bottom: 14px;
+    font-size: 0.85rem; color: #ffb4ae;
+  }
+  .note { font-size: 0.8rem; color: var(--muted); margin-top: 16px; line-height: 1.6; }
+  .note code { background: #232833; padding: 1px 5px; border-radius: 4px; font-size: 0.78rem; }
+  @media (max-width: 720px) {
+    table { display: block; overflow-x: auto; white-space: nowrap; }
+    .model-list { max-width: 220px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>🔄 Free LLM API 自动更新看板</h1>
+    <span class="meta" id="lastUpdated">尚未加载</span>
+  </header>
+
+  <div class="controls">
+    <button class="primary" id="refreshBtn">刷新数据</button>
+    <select id="providerFilter">
+      <option value="all">全部平台</option>
+    </select>
+    <select id="freeFilter">
+      <option value="free">仅显示免费</option>
+      <option value="all">显示全部</option>
+    </select>
+    <input type="search" id="searchInput" placeholder="搜索模型 ID 或平台名称…">
+  </div>
+
+  <div class="status-bar" id="statusBar">
+    <span>⏳ 正在从数据源拉取…</span>
+  </div>
+
+  <div id="errorContainer"></div>
+
+  <div id="tableWrap">
+    <div class="empty">加载中…</div>
+  </div>
+
+  <p class="note">
+    数据来源：<code>free-llm-api-hub</code>、<code>nejib1/Free-LLM</code>、
+    <code>OpenRouter /api/v1/models</code>、<code>kilo.ai /api/v1/models</code>。
+    所有数据在前端聚合和去重，不存储在你的服务器上。免费额度和模型可用性会频繁变化，请以各平台控制台实时显示为准。
+  </p>
+</div>
+
+<script>
+(() => {
+  const CACHE_KEY = "free-llm-api-dashboard-v1";
+  const CACHE_TTL_MS = 30 * 60 * 1000; // 30 分钟
+
+  const SOURCES = [
+    {
+      id: "free-llm-api-hub",
+      label: "free-llm-api-hub",
+      url: "https://raw.githubusercontent.com/pacocartones/free-llm-api-hub/main/data/providers.json",
+      type: "aggregator-hub",
+    },
+    {
+      id: "nejib1-free-llm",
+      label: "nejib1/Free-LLM",
+      url: "https://free-llm.com/catalog.json",
+      fallbackUrl: "https://cdn.jsdelivr.net/gh/nejib1/Free-LLM@main/data/providers.json",
+      type: "aggregator-nejib",
+    },
+    {
+      id: "openrouter",
+      label: "OpenRouter",
+      url: "https://openrouter.ai/api/v1/models",
+      type: "openrouter",
+    },
+    {
+      id: "kilo",
+      label: "kilo.ai",
+      url: "https://ai-gateway.kilo.ai/api/v1/models",
+      type: "kilo",
+    },
+  ];
+
+  const state = {
+    rows: [],
+    sourceStatus: {},
+    errors: [],
+    lastUpdated: null,
+  };
+
+  // ---------- 工具 ----------
+  function esc(s) {
+    if (s == null) return "";
+    return String(s).replace(/[&<>"']/g, c => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+    }[c]));
+  }
+
+  function normalizePlatform(name) {
+    if (!name) return "unknown";
+    const n = String(name).toLowerCase();
+    if (n.includes("openrouter")) return "openrouter";
+    if (n.includes("kilo")) return "kilo";
+    if (n.includes("nvidia") || n.includes("nim")) return "nvidia";
+    if (n.includes("agnes")) return "agnes";
+    return "other";
+  }
+
+  function isFreeFromPricing(pricing) {
+    if (!pricing) return null;
+    const p = pricing.prompt;
+    const c = pricing.completion;
+    if (p == null || c == null) return null;
+    const pn = parseFloat(p);
+    const cn = parseFloat(c);
+    if (isNaN(pn) || isNaN(cn)) return null;
+    return pn === 0 && cn === 0;
+  }
+
+  // ---------- 各数据源适配器 ----------
+  function adaptHub(json) {
+    const providers = json.providers || json.data || [];
+    return providers.map(p => ({
+      platform: normalizePlatform(p.name),
+      platformName: p.name || "Unknown",
+      baseUrl: p.base_url || p.baseUrl || "",
+      free: p.category === "ongoing" ? true : (p.free === true ? true : null),
+      rateLimit: p.rate_limit || p.rateLimit || p.limits || null,
+      dailyLimit: p.daily_limit || p.dailyLimit || null,
+      cardRequired: p.card_required ?? p.cardRequired ?? null,
+      phoneRequired: p.phone_required ?? p.phoneRequired ?? null,
+      models: Array.isArray(p.models) ? p.models.map(m => typeof m === "string" ? { id: m } : m) : [],
+      source: "free-llm-api-hub",
+      raw: p,
+    }));
+  }
+
+  function adaptNejib(json) {
+    const providers = json.providers || json.data || [];
+    return providers.map(p => ({
+      platform: normalizePlatform(p.name || p.provider),
+      platformName: p.name || p.provider || "Unknown",
+      baseUrl: p.base_url || p.baseUrl || "",
+      free: p.category === "permanent" ? true : (p.category === "trial_credit" ? false : null),
+      rateLimit: p.rate_limit || p.rateLimit || null,
+      dailyLimit: p.daily_limit || p.dailyLimit || null,
+      cardRequired: p.signup_requirement === "credit_card",
+      phoneRequired: p.signup_requirement === "phone_verification",
+      models: Array.isArray(p.models) ? p.models.map(m => typeof m === "string" ? { id: m } : m) : [],
+      source: "nejib1/Free-LLM",
+      raw: p,
+    }));
+  }
+
+  function adaptOpenRouter(json) {
+    const data = json.data || [];
+    const freeModels = data.filter(m => {
+      const id = m.id || "";
+      if (id.endsWith(":free")) return true;
+      return isFreeFromPricing(m.pricing) === true;
+    });
+    if (freeModels.length === 0) return [];
+    return [{
+      platform: "openrouter",
+      platformName: "OpenRouter",
+      baseUrl: "https://openrouter.ai/api/v1",
+      free: true,
+      rateLimit: "20 RPM (free models)",
+      dailyLimit: "50/天（未购 10 credits）或 1,000/天（已购 ≥10 credits）",
+      cardRequired: false,
+      phoneRequired: null,
+      models: freeModels.map(m => ({ id: m.id, context: m.context_length })),
+      source: "OpenRouter API",
+      raw: null,
+    }];
+  }
+
+  function adaptKilo(json) {
+    const data = json.data || [];
+    const freeModels = data.filter(m => (m.id || "").endsWith(":free"));
+    if (freeModels.length === 0) return [];
+    return [{
+      platform: "kilo",
+      platformName: "kilo.ai",
+      baseUrl: "https://ai-gateway.kilo.ai/api/v1",
+      free: true,
+      rateLimit: "200 次/小时/IP（匿名）",
+      dailyLimit: null,
+      cardRequired: false,
+      phoneRequired: null,
+      models: freeModels.map(m => ({ id: m.id, context: m.context_length })),
+      source: "kilo.ai API",
+      raw: null,
+    }];
+  }
+
+  async function fetchSource(source) {
+    const urls = source.fallbackUrl ? [source.url, source.fallbackUrl] : [source.url];
+    let lastErr;
+    for (const url of urls) {
+      try {
+        const res = await fetch(url, { cache: "no-store" });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const json = await res.json();
+        let rows;
+        if (source.type === "aggregator-hub") rows = adaptHub(json);
+        else if (source.type === "aggregator-nejib") rows = adaptNejib(json);
+        else if (source.type === "openrouter") rows = adaptOpenRouter(json);
+        else if (source.type === "kilo") rows = adaptKilo(json);
+        else rows = [];
+        return { source, rows, ok: true };
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+    return { source, rows: [], ok: false, error: lastErr?.message || "fetch failed" };
+  }
+
+  // ---------- 聚合与去重 ----------
+  function aggregate(results) {
+    const all = [];
+    const status = {};
+    for (const r of results) {
+      status[r.source.id] = r.ok ? "ok" : "error";
+      if (r.ok) all.push(...r.rows);
+    }
+
+    // 按 platform + baseUrl 去重，优先保留字段更完整的记录
+    const map = new Map();
+    for (const row of all) {
+      const key = `${row.platform}::${row.baseUrl || row.platformName}`;
+      const existing = map.get(key);
+      if (!existing) {
+        map.set(key, { ...row });
+      } else {
+        // 合并：保留非空字段
+        const merged = { ...existing };
+        for (const [k, v] of Object.entries(row)) {
+          if (v != null && v !== "" && (merged[k] == null || merged[k] === "")) {
+            merged[k] = v;
+          }
+        }
+        // 模型列表取并集（按 id 去重）
+        const modelMap = new Map();
+        for (const m of [...(existing.models || []), ...(row.models || [])]) {
+          if (m && m.id) modelMap.set(m.id, m);
+        }
+        merged.models = [...modelMap.values()];
+        // 来源合并
+        const sources = new Set([existing.source, row.source].filter(Boolean));
+        merged.source = [...sources].join(" + ");
+        map.set(key, merged);
+      }
+    }
+
+    let rows = [...map.values()];
+
+    // 补充：如果聚合器里没有 OpenRouter/NVIDIA/Agnes，但平台直连有，保留直连
+    // 确保 OpenRouter 和 kilo 的直连数据一定出现（即使聚合器也覆盖了）
+    const directPlatforms = new Set(
+      results.filter(r => r.ok && ["openrouter", "kilo"].includes(r.source.id))
+        .flatMap(r => r.rows.map(x => x.platform))
+    );
+    // 如果直连平台已有记录，用直连的模型列表和限额覆盖聚合器的，保证实时性
+    for (const platform of directPlatforms) {
+      const directRow = results
+        .filter(r => r.ok && ["openrouter", "kilo"].includes(r.source.id))
+        .flatMap(r => r.rows)
+        .find(x => x.platform === platform);
+      if (directRow) {
+        const idx = rows.findIndex(x => x.platform === platform);
+        if (idx >= 0) {
+          rows[idx] = { ...rows[idx], ...directRow, source: directRow.source };
+        } else {
+          rows.push(directRow);
+        }
+      }
+    }
+
+    return { rows, status };
+  }
+
+  // ---------- 渲染 ----------
+  function render() {
+    const platformFilter = document.getElementById("providerFilter").value;
+    const freeFilter = document.getElementById("freeFilter").value;
+    const search = (document.getElementById("searchInput").value || "").trim().toLowerCase();
+
+    let rows = [...state.rows];
+
+    if (platformFilter !== "all") {
+      rows = rows.filter(r => r.platform === platformFilter);
+    }
+    if (freeFilter === "free") {
+      rows = rows.filter(r => r.free === true);
+    }
+    if (search) {
+      rows = rows.filter(r => {
+        const hay = `${r.platformName} ${r.baseUrl} ${(r.models || []).map(m => m.id).join(" ")}`.toLowerCase();
+        return hay.includes(search);
+      });
+    }
+
+    rows.sort((a, b) => {
+      // 免费优先，然后平台名
+      if (a.free !== b.free) return a.free ? -1 : 1;
+      return (a.platformName || "").localeCompare(b.platformName || "");
+    });
+
+    const wrap = document.getElementById("tableWrap");
+    if (rows.length === 0) {
+      wrap.innerHTML = `<div class="empty">没有匹配的记录。尝试清除搜索词或切换筛选条件。</div>`;
+    } else {
+      wrap.innerHTML = `
+        <table>
+          <thead>
+            <tr>
+              <th>平台</th>
+              <th>Base URL</th>
+              <th>免费</th>
+              <th>速率 / 每日限制</th>
+              <th>需卡 / 需手机</th>
+              <th>免费模型（示例）</th>
+              <th>来源</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rows.map(r => {
+              const models = (r.models || []).slice(0, 6);
+              const chips = models.map(m =>
+                `<span class="model-chip" title="${esc(m.id)}">${esc(m.id)}</span>`
+              ).join("");
+              const more = (r.models || []).length > 6
+                ? `<span class="model-chip">+${(r.models || []).length - 6} more</span>` : "";
+
+              const freeBadge = r.free === true
+                ? `<span class="badge green">免费</span>`
+                : r.free === false
+                  ? `<span class="badge red">非免费</span>`
+                  : `<span class="badge muted">未确认</span>`;
+
+              const limitParts = [];
+              if (r.rateLimit) limitParts.push(esc(r.rateLimit));
+              if (r.dailyLimit) limitParts.push(esc(r.dailyLimit));
+              const limitText = limitParts.length ? limitParts.join("<br>") : `<span class="badge muted">未记录</span>`;
+
+              const cardBadge = r.cardRequired === true
+                ? `<span class="badge red">需要</span>`
+                : r.cardRequired === false
+                  ? `<span class="badge green">不需要</span>`
+                  : `<span class="badge muted">未知</span>`;
+              const phoneBadge = r.phoneRequired === true
+                ? `<span class="badge red">需要</span>`
+                : r.phoneRequired === false
+                  ? `<span class="badge green">不需要</span>`
+                  : `<span class="badge muted">未知</span>`;
+
+              return `
+                <tr>
+                  <td><strong>${esc(r.platformName)}</strong></td>
+                  <td style="font-family: ui-monospace, monospace; font-size: 0.78rem; word-break: break-all;">
+                    ${esc(r.baseUrl || "—")}
+                  </td>
+                  <td>${freeBadge}</td>
+                  <td style="font-size: 0.82rem;">${limitText}</td>
+                  <td>${cardBadge} / ${phoneBadge}</td>
+                  <td><div class="model-list">${chips}${more}</div></td>
+                  <td class="source-tag">${esc(r.source || "—")}</td>
+                </tr>
+              `;
+            }).join("")}
+          </tbody>
+        </table>
+      `;
+    }
+
+    // 更新平台筛选下拉
+    const platformSelect = document.getElementById("providerFilter");
+    const platforms = [...new Set(state.rows.map(r => r.platform))].filter(Boolean);
+    const current = platformSelect.value;
+    platformSelect.innerHTML = `<option value="all">全部平台</option>` +
+      platforms.map(p => `<option value="${esc(p)}">${esc(p)}</option>`).join("");
+    if (platforms.includes(current)) platformSelect.value = current;
+  }
+
+  function renderStatus() {
+    const bar = document.getElementById("statusBar");
+    const items = SOURCES.map(s => {
+      const st = state.sourceStatus[s.id];
+      if (st === "ok") return `<span class="ok">● ${esc(s.label)} 正常</span>`;
+      if (st === "error") return `<span class="err">● ${esc(s.label)} 失败</span>`;
+      return `<span>● ${esc(s.label)} 加载中</span>`;
+    });
+    bar.innerHTML = items.join(" ");
+
+    const errBox = document.getElementById("errorContainer");
+    if (state.errors.length) {
+      errBox.innerHTML = `<div class="error-box">
+        ⚠️ 部分数据源未能加载：${state.errors.map(e => esc(e)).join("；")}。
+        已显示其余数据源的结果。
+      </div>`;
+    } else {
+      errBox.innerHTML = "";
+    }
+
+    const lu = document.getElementById("lastUpdated");
+    lu.textContent = state.lastUpdated
+      ? `上次更新：${state.lastUpdated.toLocaleString()}（缓存 ${Math.round(CACHE_TTL_MS / 60000)} 分钟有效）`
+      : "尚未加载";
+  }
+
+  // ---------- 主流程 ----------
+  async function loadData(force = false) {
+    if (!force) {
+      try {
+        const cached = JSON.parse(localStorage.getItem(CACHE_KEY) || "null");
+        if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
+          state.rows = cached.rows;
+          state.sourceStatus = cached.sourceStatus || {};
+          state.errors = cached.errors || [];
+          state.lastUpdated = new Date(cached.ts);
+          renderStatus();
+          render();
+          return;
+        }
+      } catch (_) { /* ignore cache errors */ }
+    }
+
+    const btn = document.getElementById("refreshBtn");
+    btn.disabled = true;
+    btn.textContent = "刷新中…";
+    state.errors = [];
+    state.sourceStatus = {};
+    renderStatus();
+
+    const results = await Promise.allSettled(SOURCES.map(s => fetchSource(s)));
+    const settled = results.map((r, i) => {
+      if (r.status === "fulfilled") return r.value;
+      return { source: SOURCES[i], rows: [], ok: false, error: r.reason?.message || "unknown" };
+    });
+
+    const { rows, status } = aggregate(settled);
+    state.rows = rows;
+    state.sourceStatus = status;
+    state.errors = settled.filter(r => !r.ok).map(r => `${r.source.label}: ${r.error}`);
+    state.lastUpdated = new Date();
+
+    try {
+      localStorage.setItem(CACHE_KEY, JSON.stringify({
+        ts: state.lastUpdated.getTime(),
+        rows: state.rows,
+        sourceStatus: state.sourceStatus,
+        errors: state.errors,
+      }));
+    } catch (_) { /* storage may be full or blocked */ }
+
+    renderStatus();
+    render();
+    btn.disabled = false;
+    btn.textContent = "刷新数据";
+  }
+
+  // ---------- 事件绑定 ----------
+  document.getElementById("refreshBtn").addEventListener("click", () => loadData(true));
+  document.getElementById("providerFilter").addEventListener("change", render);
+  document.getElementById("freeFilter").addEventListener("change", render);
+  document.getElementById("searchInput").addEventListener("input", render);
+
+  loadData(false);
+})();
+</script>
+</body>
+</html>
